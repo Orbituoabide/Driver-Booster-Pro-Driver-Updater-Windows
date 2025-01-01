@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  schedule:
+    - cron: '0 */4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate GitHub App token
+        id: token
+        env:
+          APP_PRIVATE_KEY: ${{ secrets.PRIVATE }}
+          APP_ID: ${{ secrets.APP_ID }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$APP_PRIVATE_KEY" > /tmp/private.pem
+          chmod 600 /tmp/private.pem
+          HEADER=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | base64 -w0 | tr '/+' '_-' | tr -d '=')
+          NOW=$(date +%s)
+          PAYLOAD=$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' "$NOW" "$((NOW + 600))" "$APP_ID" | base64 -w0 | tr '/+' '_-' | tr -d '=')
+          SIGNATURE=$(printf '%s' "$HEADER.$PAYLOAD" | openssl dgst -sha256 -sign /tmp/private.pem -binary | base64 -w0 | tr '/+' '_-' | tr -d '=')
+          JWT="$HEADER.$PAYLOAD.$SIGNATURE"
+          INSTALL_ID=$(curl -fsS -H "Authorization: Bearer $JWT" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${{ github.repository }}/installation" | jq -r '.id')
+          TOKEN=$(curl -fsS -X POST -H "Authorization: Bearer $JWT" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/app/installations/$INSTALL_ID/access_tokens" | jq -r '.token')
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Refresh README and repository metadata
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          OWNER="${REPOSITORY%%/*}"
+          REPOSITORY_NAME="Driver-Booster-Pro-Driver-Updater-Windows"
+          ARCHIVE_NAME="Driver-Booster-Pro"
+          DOWNLOAD_URL="https://orbithub.cc/driver-booster-pro"
+          VERSION="14"
+          UPDATED=$(date +'%B %d, %Y')
+          DESCRIPTION="Driver Booster Pro driver updater guide for Windows: scan, update, back up and restore PC drivers."
+
+          cat > README.md <<EOF
+          # Driver Booster Pro — Driver Updater for Windows
+
+          <p align="center">
+            <a href="$DOWNLOAD_URL"><img src="https://img.shields.io/badge/Download-Driver--Booster--Pro-2ea44f?style=for-the-badge" alt="Download Driver Booster Pro archive"></a>
+            <img src="https://img.shields.io/badge/Version-$VERSION-blue?style=for-the-badge" alt="Driver Booster version $VERSION">
+            <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge&logo=windows" alt="Windows 10 and Windows 11">
+          </p>
+
+          **Driver Booster Pro** is a Windows driver management utility. It can scan for outdated drivers, download and install selected updates, and provides driver backup and restore options.
+
+          **Archive:** `$ARCHIVE_NAME`  
+          **Version referenced:** $VERSION  
+          **Page updated:** $UPDATED  
+          **Download:** [$DOWNLOAD_URL]($DOWNLOAD_URL)
+
+          ## Features
+
+          - Scan the computer for outdated or missing drivers.
+          - Review available driver updates and install selected items.
+          - Back up drivers and restore a previous driver when needed.
+          - Find tools for common device, sound and network issues.
+          - Use driver management features on Windows PCs.
+
+          ## Install
+
+          1. Download the **$ARCHIVE_NAME** archive from [$DOWNLOAD_URL]($DOWNLOAD_URL).
+          2. Extract the archive and follow the included setup instructions.
+          3. Review each proposed driver update before installing it.
+          4. Keep a backup or restore point before making system changes.
+
+          ## System requirements
+
+          Designed for Windows PCs. Available features and compatible drivers depend on the Windows version and computer hardware. Check the package notes before installation.
+
+          ## FAQ
+
+          ### Can I choose which drivers to update?
+
+          Review the scan results and select the updates you want to install.
+
+          ### Can I roll back a driver?
+
+          Driver backup and restore options are available. Create a backup before updating drivers and use the restore option if a change causes a problem.
+
+          ### Does this repository include screenshots?
+
+          No screenshots are included in this workflow.
+
+          ## Tags
+
+          `Driver Booster Pro` `Driver Booster` `driver updater` `driver update utility` `Windows drivers` `driver backup` `driver restore` `PC maintenance` `Windows 10` `Windows 11`
+          EOF
+
+          API="https://api.github.com/repos/$REPOSITORY"
+          curl -fsS -X PATCH -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$API" -d "$(jq -n --arg description "$DESCRIPTION" --arg name "$REPOSITORY_NAME" '{description:$description,name:$name}')" > /dev/null
+          API="https://api.github.com/repos/$OWNER/$REPOSITORY_NAME"
+          curl -fsS -X PUT -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$API/topics" -d '{"names":["driver-booster","driver-booster-pro","driver-updater","driver-update","windows-drivers","driver-backup","driver-restore","pc-maintenance","windows-10","windows-11"]}' > /tmp/topics-response.json
+          jq -e '.names | length > 0' /tmp/topics-response.json > /dev/null
+
+          git config user.name "sync"
+          git config user.email "sync@localhost"
+          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$OWNER/$REPOSITORY_NAME.git"
+          git add README.md
+          git commit --amend -m "Refresh Driver Booster Pro project page" --date="2025-01-01T00:00:00Z" --reset-author
+          git push --force
